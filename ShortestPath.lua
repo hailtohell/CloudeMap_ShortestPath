@@ -1,12 +1,13 @@
 -- CloudeMap_ShortestPath: Shortest Path Forever on CloudeMap's map.
 --
 -- The journey is read through Shortest Path's public API (ShortestPathForever.API: Journey,
--- Guidance, Subscribe) and drawn through CloudeMap's (CloudeMap.Map and the pin
+-- Guidance, Subscribe, WalkPath) and drawn through CloudeMap's (CloudeMap.Map and the pin
 -- registry); neither addon's frames or functions are touched. The transports come from a copy of
 -- Shortest Path's data (Transit.lua), since its own tables are private.
 --
---   the walk under way follows the arrow's own path; later legs run straight from end to end in
---   Shortest Path's colours, the destination gets its pin (tooltip: the steps and their times)
+--   the walk under way follows the arrow's own path, later walks their bends (WalkPath), both as
+--   breadcrumb dots; flights follow their flight paths, boats and zeppelins the ships' paths, in
+--   Shortest Path's colours; the destination gets its pin (tooltip: the steps and their times)
 --   a journey to a spot: CloudeMap's map pin (Ctrl+right-click), which Shortest Path routes to itself
 --   docks (boats, zeppelins, lifts, the tram) and portals as pins; hovering a dock shows its route
 --
@@ -28,8 +29,13 @@ local MODE = {
 -- player's arrow (32)
 local MIN_PIN = 16
 local LATER = 0.45              -- legs after the one under way recede, as on Shortest Path's map
-local STEP = 4                  -- screen pixels between the points of a drawn walk
+local STEP = 4                  -- screen pixels between the points of a drawn line
 local MAX_LINES = 1500
+-- walks are round breadcrumbs, as on Shortest Path's own map: a coloured dot over a slightly larger
+-- dark one, evenly spaced along the walk's bends
+local DOT = "Interface\\AddOns\\ShortestPathForever\\media\\Dot"
+local DOT_SIZE, DOT_RIM, DOT_GAP = 6, 9, 11     -- screen pixels: dot, its dark rim, centre to centre
+local MAX_DOTS = 1200            -- a longer walk spaces its dots further apart
 
 local function Map() local cm = rawget(_G, "CloudeMap"); return cm and cm.Map end
 local function CM() return rawget(_G, "CloudeMap") end
@@ -53,6 +59,7 @@ end
 ---------------------------------------------------------------------------
 -- Lines: polylines in canvas units, laid on CloudeMap's pin layer at its zoom
 ---------------------------------------------------------------------------
+local Dots                      -- (a walk's breadcrumbs, below)
 local function Poly(colour, alpha)
     local p = { colour[1], colour[2], colour[3], alpha }
     s.polys[#s.polys + 1] = p
@@ -74,6 +81,47 @@ local function Line(i)
     return l
 end
 
+local function Dot(i)
+    s.dots = s.dots or {}
+    local d = s.dots[i]
+    if not d then
+        d = { o = s.frame:CreateTexture(nil, "ARTWORK", nil, 1), c = s.frame:CreateTexture(nil, "ARTWORK", nil, 2) }
+        d.o:SetTexture(DOT); d.o:SetSize(DOT_RIM, DOT_RIM)
+        d.c:SetTexture(DOT); d.c:SetSize(DOT_SIZE, DOT_SIZE)
+        s.dots[i] = d
+    end
+    return d
+end
+
+-- a walk's breadcrumbs, from its start, one every DOT_GAP pixels along its bends (wider apart on a
+-- walk too long for MAX_DOTS at this zoom); returns how many dots are in use
+function Dots(p, layer, sc, used)
+    local n, total = #p, 0
+    for i = 7, n, 2 do total = total + math.sqrt((p[i] - p[i - 2]) ^ 2 + (p[i + 1] - p[i - 1]) ^ 2) end
+    total = total * sc
+    local gap = math.max(DOT_GAP, total / math.max(1, MAX_DOTS - used))
+    local carry = 0                     -- screen distance into the current segment of the next dot
+    for i = 7, n, 2 do
+        local ax, ay, bx, by = p[i - 2] * sc, p[i - 1] * sc, p[i] * sc, p[i + 1] * sc
+        local len = math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2)
+        local at = carry
+        while at <= len and used < MAX_DOTS do
+            local t = len > 0 and at / len or 0
+            used = used + 1
+            local d = Dot(used)
+            local x, y = ax + (bx - ax) * t, ay + (by - ay) * t
+            d.o:ClearAllPoints(); d.o:SetPoint("CENTER", layer, "TOPLEFT", x, -y)
+            d.c:ClearAllPoints(); d.c:SetPoint("CENTER", layer, "TOPLEFT", x, -y)
+            d.o:SetVertexColor(0, 0, 0, 0.7 * p[4])
+            d.c:SetVertexColor(p[1], p[2], p[3], p[4])
+            d.o:Show(); d.c:Show()
+            at = at + gap
+        end
+        carry = at - len
+    end
+    return used
+end
+
 local function Draw()
     local M = Map()
     if not M then return end
@@ -85,9 +133,12 @@ local function Draw()
         s.frame:SetFrameLevel(level)            -- under the pins
         s.frame:EnableMouse(false)
     end
-    local used = 0
+    local used, dots = 0, 0
     for li = 1, 2 do
         for _, p in ipairs(li == 1 and s.polys or s.hover) do
+          if p.dots then
+            dots = Dots(p, layer, sc, dots)
+          else
             local ax, ay = p[5], p[6]
             local n = #p
             for i = 7, n, 2 do
@@ -105,10 +156,12 @@ local function Draw()
                     ax, ay = bx, by
                 end
             end
+          end
         end
     end
     for i = used + 1, s.shown do s.lines[i].o:Hide(); s.lines[i].c:Hide() end
-    s.shown, s.scale = used, sc
+    for i = dots + 1, s.dotsShown or 0 do s.dots[i].o:Hide(); s.dots[i].c:Hide() end
+    s.shown, s.dotsShown, s.scale = used, dots, sc
 end
 
 ---------------------------------------------------------------------------
@@ -261,6 +314,223 @@ local function LegPath(leg, alpha)
 end
 
 ---------------------------------------------------------------------------
+-- Flights along their paths. Shortest Path's flight paths (copied into Transit.lua) run between
+-- neighbouring flight points; a flight leg's own hops are private, so they are found again here
+-- the way its planner finds them: the quickest chain of paths from the flight point at the leg's
+-- start to the one at its end, landing only at points this character knows (Shortest Path's
+-- per-character record) and of its faction and class.
+---------------------------------------------------------------------------
+local FLIGHT_BOARDING = 3       -- seconds Shortest Path adds to a flight leg for boarding
+local MAX_HOPS = 8               -- flight paths in one chain, at most
+
+local function TaxiCanvas()
+    local data, M = ns.TRANSIT, Map()
+    if s.taxi or not (data and data.taxiNodes and M) then return s.taxi end
+    local nodes, out = {}, {}
+    for id, n in pairs(data.taxiNodes) do
+        local x, y = M.WorldToCanvas(n[1], n[2], n[3])
+        if x then nodes[id] = { x = x, y = y, faction = n[4], class = n[5] } end
+    end
+    for i, t in ipairs(data.taxiPaths or {}) do
+        out[t[1]] = out[t[1]] or {}
+        table.insert(out[t[1]], i)
+    end
+    s.taxi = { nodes = nodes, out = out, cv = {} }
+    return s.taxi
+end
+
+-- a path's points on the canvas, worked out once
+local function TaxiPoints(i)
+    local tx = s.taxi
+    if not tx.cv[i] then
+        local M, pts, cv = Map(), ns.TRANSIT.taxiPaths[i][4], {}
+        for k = 1, #pts, 3 do
+            local x, y = M.WorldToCanvas(pts[k], pts[k + 1], pts[k + 2])
+            if x then cv[#cv + 1] = x; cv[#cv + 1] = y end
+        end
+        tx.cv[i] = cv
+    end
+    return tx.cv[i]
+end
+
+local function NearestNode(tx, x, y)
+    local best, bd
+    for id, n in pairs(tx.nodes) do
+        local d = (n.x - x) ^ 2 + (n.y - y) ^ 2
+        if not bd or d < bd then best, bd = id, d end
+    end
+    return best
+end
+
+local function FlightPath(leg, alpha)
+    local tx = leg.mode == "flight" and TaxiCanvas()
+    if not tx then return end
+    local fx, fy = Canvas(leg.from)
+    local gx, gy = Canvas(leg.to)
+    if not (fx and gx) then return end
+    local start, goal = NearestNode(tx, fx, fy), NearestNode(tx, gx, gy)
+    if not (start and goal) or start == goal then return end
+    local faction = UnitFactionGroup and UnitFactionGroup("player")
+    local _, class = UnitClass("player")
+    local char = rawget(_G, "ShortestPathForeverCharDB")
+    local known = type(char) == "table" and type(char.taxi) == "table" and char.taxi or nil
+    local function Lands(id)
+        local n = tx.nodes[id]
+        if not n or (n.faction and n.faction ~= faction) or (n.class and n.class ~= class) then return false end
+        return n.class ~= false and n.class == class or not known or known[id] and true or false
+    end
+    local paths = ns.TRANSIT.taxiPaths
+    local function Secs(i) return math.max(1, paths[i][3] or 0) end
+    -- the quickest chain (Dijkstra on the paths' flight times; a handful of flight points, a plain scan)
+    local cost, via, done = { [start] = 0 }, {}, {}
+    while true do
+        local u, uc
+        for id, c in pairs(cost) do
+            if not done[id] and (not uc or c < uc) then u, uc = id, c end
+        end
+        if not u or u == goal then break end
+        done[u] = true
+        for _, i in ipairs(tx.out[u] or {}) do
+            local v, c = paths[i][2], uc + Secs(i)
+            if Lands(v) and (not cost[v] or c < cost[v]) then cost[v], via[v] = c, i end
+        end
+    end
+    if not via[goal] then return end
+    local chain, id = {}, goal
+    while id ~= start do
+        local i = via[id]
+        table.insert(chain, 1, i)
+        id = paths[i][1]
+    end
+    -- Shortest Path's leg time is its hops' flight times plus boarding (Planner.lua: BOARDING, 3 s), so
+    -- of the chains not much slower than the quickest, the one whose time is nearest the leg's wins
+    local want = tonumber(leg.seconds)
+    if want then
+        want = want - FLIGHT_BOARDING
+        local quickest = cost[goal]
+        local limit = math.max(want, quickest) * 1.25 + 30
+        local best, bestOff = chain, math.abs(quickest - want)
+        local stack, onWay = {}, { [start] = true }
+        local function Walk(u, t, depth)
+            if u == goal then
+                local off = math.abs(t - want)
+                if off < bestOff - 0.5 then best, bestOff = { unpack(stack) }, off end
+                return
+            end
+            if depth >= MAX_HOPS then return end
+            for _, i in ipairs(tx.out[u] or {}) do
+                local v, c = paths[i][2], t + Secs(i)
+                if c <= limit and not onWay[v] and Lands(v) then
+                    onWay[v] = true; stack[#stack + 1] = i
+                    Walk(v, c, depth + 1)
+                    stack[#stack] = nil; onWay[v] = nil
+                end
+            end
+        end
+        Walk(start, 0, 0)
+        chain = best
+    end
+    local p = Poly(MODE.flight, alpha)
+    p[#p + 1] = fx; p[#p + 1] = fy
+    for _, i in ipairs(chain) do
+        local cv = TaxiPoints(i)
+        for k = 1, #cv do p[#p + 1] = cv[k] end
+    end
+    p[#p + 1] = gx; p[#p + 1] = gy
+    return p
+end
+
+---------------------------------------------------------------------------
+-- Later walks along their bends. The journey names only a walk's two ends. Shortest Path's
+-- PlanRoute plans the same journey again and gives each walk's line as its planner draws it (roads
+-- preferred, the other faction's towns avoided): a walk whose ends match one of the plan's takes
+-- its line. A walk the plan doesn't match (the plan differs, or an older Shortest Path without
+-- PlanRoute) asks WalkPath for a plain walking line instead. Both answer in their own time, one
+-- request at a time, so a walk is drawn straight until then; answers are kept until the walking
+-- data changes.
+---------------------------------------------------------------------------
+local Read                      -- (the journey, below)
+local WALK_OWNER, PLAN_OWNER = "CloudeMap_ShortestPath", "CloudeMap_ShortestPath:plan"
+local MATCH = 1.5                -- canvas units within which a plan's walk ends are the journey's
+
+local function WalkKey(leg)
+    local a, b = leg.from, leg.to
+    return ("%s:%.4f:%.4f>%s:%.4f:%.4f"):format(tostring(a.map), a.x or 0, a.y or 0, tostring(b.map), b.x or 0, b.y or 0)
+end
+
+local function Redrawn()
+    local M = Map()
+    if M and M.View() then Read() else s.dirty = true end
+end
+
+local function NextWalk()
+    local api = API()
+    if s.walkAsked or s.planAsked or not (api and type(api.WalkPath) == "function") then return end
+    local want = table.remove(s.walkQueue or {}, 1)
+    if not want then return end
+    s.walkAsked = want.key
+    local function Answer(path)
+        s.walkAsked = nil
+        local w = type(path) == "table" and type(path.waypoints) == "table" and #path.waypoints > 1 and path.waypoints
+        s.walks[want.key] = w or false          -- (false: no path found, stays straight)
+        Redrawn()
+        NextWalk()
+    end
+    local ok = pcall(api.WalkPath, WALK_OWNER, { map = want.from.map, x = want.from.x, y = want.from.y },
+        { map = want.to.map, x = want.to.x, y = want.to.y }, Answer)
+    if not ok then s.walkAsked = nil; s.walks[want.key] = false end
+end
+
+-- asks Shortest Path to plan this journey again, once per journey (its goal and legs' ends)
+local function AskPlan(api, j, key)
+    if s.planKey == key then return end
+    s.planKey, s.plan, s.planAsked = key, nil, nil
+    if type(api.PlanRoute) ~= "function" then s.plan = false return end
+    s.planAsked = key
+    local ok = pcall(api.PlanRoute, PLAN_OWNER, "player", { map = j.goal.map, x = j.goal.x, y = j.goal.y },
+        function(route)
+            if s.planKey ~= key then return end
+            s.planAsked = nil
+            s.plan = {}
+            for _, leg in ipairs(type(route) == "table" and type(route.legs) == "table" and route.legs or {}) do
+                if type(leg) == "table" and leg.mode == "walk" and leg.from and leg.to
+                    and type(leg.waypoints) == "table" and #leg.waypoints > 1 then
+                    local ax, ay = Canvas(leg.from)
+                    local bx, by = Canvas(leg.to)
+                    if ax and bx then s.plan[#s.plan + 1] = { ax = ax, ay = ay, bx = bx, by = by, w = leg.waypoints } end
+                end
+            end
+            Redrawn()
+        end)
+    if not ok then s.planAsked, s.plan = nil, false end
+end
+
+-- the walk's bends when known; asks for them otherwise
+local function WalkBends(leg)
+    local api = API()
+    if not api then return end
+    local version = type(api.NavVersion) == "function" and select(2, pcall(api.NavVersion)) or ""
+    if s.walksVersion ~= version or not s.walks then s.walks, s.walksVersion = {}, version end
+    if s.planAsked then return end                  -- (the plan first: its lines are the planner's own)
+    if s.plan then
+        local ax, ay = Canvas(leg.from)
+        local bx, by = Canvas(leg.to)
+        for _, w in ipairs(ax and bx and s.plan or {}) do
+            if Dist(ax, ay, w.ax, w.ay) <= MATCH and Dist(bx, by, w.bx, w.by) <= MATCH then return w.w end
+        end
+    end
+    if type(api.WalkPath) ~= "function" then return end
+    local key = WalkKey(leg)
+    local known = s.walks[key]
+    if known ~= nil then return known or nil end
+    if s.walkAsked ~= key then
+        s.walkQueue = s.walkQueue or {}
+        for _, q in ipairs(s.walkQueue) do if q.key == key then return end end
+        s.walkQueue[#s.walkQueue + 1] = { key = key, from = leg.from, to = leg.to }
+    end
+end
+
+---------------------------------------------------------------------------
 -- The journey
 ---------------------------------------------------------------------------
 local GoalEnter, GoalLeave                   -- (the goal pin's tooltip, further down)
@@ -277,7 +547,7 @@ local function Time(secs)
     return SecondsToTime and SecondsToTime(secs) or (math.floor(secs) .. " s")
 end
 
-local function Read()
+function Read()
     local api, cm = API(), CM()
     if not (api and cm and cm.cats[CAT] and cm.IsEnabled(CAT)) then Clear() return end
     local okJ, j = pcall(api.Journey)
@@ -291,11 +561,18 @@ local function Read()
         local w = okG and type(g) == "table" and g.waypoints
         if type(w) == "table" and #w > 0 then
             local p = Poly(walk, 1)
+            p.dots = true
             for i = math.max(1, (tonumber(g.index) or 1) - 1), #w do Add(p, w[i]) end
             skipFirst = true
         end
     end
+    local ends = { tostring(j.goal.map), ("%.4f:%.4f"):format(j.goal.x or 0, j.goal.y or 0) }
+    for _, leg in ipairs(legs) do
+        if type(leg) == "table" and leg.mode == "walk" and leg.from and leg.to then ends[#ends + 1] = WalkKey(leg) end
+    end
+    AskPlan(api, j, table.concat(ends, "|"))
     local steps = {}
+    s.walkQueue = {}                    -- (only the walks of this journey are still wanted)
     for i, leg in ipairs(legs) do
         if type(leg) == "table" then
             if not (i == 1 and skipFirst) and leg.from and leg.to then
@@ -303,9 +580,15 @@ local function Read()
                 local ship = LegPath(leg, alpha)
                 if ship and #ship > 0 then
                     for _, p in ipairs(ship) do s.polys[#s.polys + 1] = p end
-                else
+                elseif not FlightPath(leg, alpha) then
                     local p = Poly(leg.mode == "walk" and walk or MODE[leg.mode] or walk, alpha)
-                    Add(p, leg.from); Add(p, leg.to)
+                    local bends = leg.mode == "walk" and WalkBends(leg)
+                    if bends then
+                        for _, w in ipairs(bends) do Add(p, w) end
+                    else
+                        Add(p, leg.from); Add(p, leg.to)
+                    end
+                    p.dots = leg.mode == "walk" or nil
                 end
             end
             if type(leg.text) == "string" and #steps < 12 then
@@ -324,6 +607,7 @@ local function Read()
             onEnter = GoalEnter, onLeave = GoalLeave } } or {})
     end
     Draw()
+    NextWalk()
 end
 
 ---------------------------------------------------------------------------

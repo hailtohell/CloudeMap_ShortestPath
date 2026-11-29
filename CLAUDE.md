@@ -27,9 +27,27 @@ CloudeMap's seamless world map. Owner: Andy (GitHub `hailtohell`). CloudeMap its
 ## How it works
 
 - `ShortestPath.lua`: all logic. `Transit.lua`: generated data (don't edit by hand).
-- **Journey:** read through `ShortestPathForever.API` (Journey, Guidance, Subscribe). The current walk follows Guidance's waypoints. Boat and zeppelin legs follow the ship's
-  recorded path (`LegPath`: the route and stop pair nearest the leg's ends). Other legs are drawn
-  straight. The goal pin's tooltip is like Shortest Path's StopPin goal: title plus time left and
+- **Journey:** read through `ShortestPathForever.API` (Journey, Guidance, Subscribe, WalkPath,
+  NavVersion), drawn like Shortest Path draws on its own map and on OpenMap:
+  - the walk under way follows Guidance's waypoints. **Later walks:** once per journey (goal plus
+    walk ends, `s.planKey`) the plugin asks `PlanRoute(owner "CloudeMap_ShortestPath:plan", "player",
+    goal)`; a plan walk whose ends lie within `MATCH` (1.5 canvas units) of a journey walk's ends
+    gives that walk the planner's own line (roads preferred, the other faction's towns avoided).
+    Walks wait (straight) while the plan is out. A walk the plan doesn't match, or a Shortest Path
+    without `PlanRoute`, asks `WalkPath` (owner `"CloudeMap_ShortestPath"`, one at a time) for a plain
+    walking line, cached by the leg's ends until `NavVersion()` changes; no path: straight for good
+    (cached `false`). `Read` resets the queue to the current journey's walks; answers call `Read` (or
+    set `s.dirty` with the map closed).
+  - **walks are breadcrumb dots** (Shortest Path's `media\Dot`, a 6 px dot over a 9 px dark rim,
+    every 11 px), capped at `MAX_DOTS` (1200) by widening the gap; other legs are lines.
+  - **flights** follow Shortest Path's flight paths (`Transit.lua` `taxiNodes`/`taxiPaths`, copied
+    from its `Data/Taxi.lua`), from the flight point nearest the leg's start to the one nearest its
+    end, landing only at points of the player's faction/class that `ShortestPathForeverCharDB.taxi`
+    marks known (all, if that table is missing). The chain: of those within 1.25× (+30 s) of the
+    quickest, the one whose flight seconds come nearest the leg's `seconds` minus
+    `FLIGHT_BOARDING` (3 s, Planner.lua's BOARDING); at most `MAX_HOPS` (8). No chain: straight.
+  - boat and zeppelin legs follow the ship's recorded path (`LegPath`: the route and stop pair
+    nearest the leg's ends). Other legs (portals, teleports, lifts, tram) are drawn straight. The goal pin's tooltip is like Shortest Path's StopPin goal: title plus time left and
   the steps (current in white).
 - **No Shift+click of our own** (removed after 0.1.2): CloudeMap's Ctrl+right-click places the game's
   map pin, and Shortest Path (1.48+, setting "Route to your map pin", on by default) starts a journey
@@ -83,7 +101,7 @@ with `issecretvalue`.
 ## Tools
 
 - `tools/gen_transit.py` (needs `pip install lupa`): run from inside an unpacked Shortest Path
-  Forever folder: `python3 -I gen_transit.py . ../path/to/Transit.lua 1.45.8`, with the
+  Forever folder: `python3 -I gen_transit.py . ../path/to/Transit.lua 1.50.4`, with the
   version it was taken from.
 - `tools/gen_lanes.py` (needs `pip install lupa numpy scikit-image`, pillow for a preview): run
   from inside an unpacked Shortest Path Forever folder:
@@ -92,6 +110,10 @@ with `issecretvalue`.
   It reads nav grid formats 1–4 (4 came with Shortest Path's 1.60 bake: a palette of value*256+moves).
   It prints `land crossings: N`, which must be 0; the preview draws each continent's land mask, lanes
   in green and the strait's edge in magenta.
+- `tools/check_journey.py` (needs `pip install lupa`): runs the plugin files against a stand-in
+  CloudeMap.Map and Shortest Path API: a walk, a Stormwind–Lakeshire flight and a later walk. Steps:
+  PlanRoute's line taken, WalkPath asked when the plan doesn't match, the dot cap, the flight chain
+  picked by the leg's time (212 s: via node 12; 81 s: direct), straight when Lakeshire is unknown.
 - `tools/mock/`: a Lua mock of the game. Needs CloudeMap's folder:
   `PLUGIN_DIR=<this repo> python3 -I tools/mock/run_mock.py <CloudeMap folder> xy tools/mock/mock_plugin.lua`.
   It prints the journey, dock tooltips, ship legs, the pin minimum size and `/cmap status`; any
@@ -99,12 +121,13 @@ with `issecretvalue`.
 
 ## Open items
 
-- The mock needs CloudeMap's 0.19.9-3 files; the public 0.19.9 lacks `CloudeMap.Map`, so the mock
-  stops at `field 'spf'`.
+- The mock is behind CloudeMap 0.21.3 (stops at Bridge.lua's `BlobCount`); `tools/check_journey.py`
+  covers the journey drawing meanwhile.
 - **Not yet checked in game:** the sea lanes on CloudeMap's real canvas (checked only on an
-  approximate one), places in caves/micro maps landing right, long walks zoomed out, live departure countdowns.
+  approximate one), places in caves/micro maps landing right, long walks zoomed out, live departure countdowns,
+  later walks' bends, flight paths and walk dots (checked only in `tools/check_journey.py`).
 - **Ask Andy:** should "Other addons" in CloudeMap's Pins list open on click like Pings? (CloudeMap's
   side.)
-- **Released:** 0.1.3 (Shift+click removed, journeys come from the map pin; `Transit.lua` from
-  Shortest Path 1.45.8, identical to 1.50.1's; checked compatible with 1.50.1). Needs CloudeMap after
-  0.19.9.
+- **Released:** 0.1.4 (walks as dots, later walks on PlanRoute/WalkPath lines, flights along their
+  flight paths matched by the leg's time; `Transit.lua` from Shortest Path 1.50.4). Needs CloudeMap
+  after 0.19.9.

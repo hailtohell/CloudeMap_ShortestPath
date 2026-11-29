@@ -11,8 +11,10 @@ plugin interface).
 
 ## Features
 
-- **Your journey:** the walk you're on follows Shortest Path's arrow; later legs (flights, boats,
-  zeppelins, portals) in Shortest Path's colours, the walk in the route colour you picked there.
+- **Your journey, drawn like Shortest Path draws it:** walks as dotted breadcrumbs in the route
+  colour you picked there, the walk you're on along the arrow's path and later walks along the
+  planner's own line; flights along their flight paths, boats and zeppelins along the ships'
+  routes, portals straight, all in Shortest Path's colours.
 - **Destination pin:** its tooltip lists each step with its time and the time left.
 - **Plan journeys right on CloudeMap:** Ctrl+right-click anywhere on the map and Shortest Path
   routes you there, even in a fight.
@@ -28,7 +30,9 @@ plugin interface).
 
 From Shortest Path Forever by cjber (GPL-3.0-or-later):
 
-- the transport data, which it builds from wago.tools DB2 and CMaNGOS classic-db;
+- the transport and flight path data, which it builds from wago.tools DB2, CMaNGOS classic-db and,
+  for flight times, InFlight (MIT);
+- the dot texture for walks, used from its own folder;
 - the sea lanes, routed on its walking grid;
 - half of the icon: CloudeMap's icon and Shortest Path's, split diagonally.
 
