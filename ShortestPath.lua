@@ -62,7 +62,7 @@ end
 local Dots                      -- (a walk's breadcrumbs, below)
 local function Poly(colour, alpha)
     local p = { colour[1], colour[2], colour[3], alpha }
-    s.polys[#s.polys + 1] = p
+    if not s.detached then s.polys[#s.polys + 1] = p end    -- (detached: built for another plugin)
     return p
 end
 local function Add(p, place)
@@ -535,11 +535,17 @@ end
 ---------------------------------------------------------------------------
 local GoalEnter, GoalLeave                   -- (the goal pin's tooltip, further down)
 
+-- tells the plugins listening through CloudeMap_ShortestPath.OnDrawn that Drawn() has changed
+local function Changed()
+    for _, fn in ipairs(s.listeners or {}) do pcall(fn) end
+end
+
 local function Clear()
     if #s.polys > 0 or s.goalKey then
         s.polys, s.goalKey = {}, nil
         CM().SetPins(CAT, {})
         Draw()
+        Changed()
     end
 end
 
@@ -561,7 +567,7 @@ function Read()
         local w = okG and type(g) == "table" and g.waypoints
         if type(w) == "table" and #w > 0 then
             local p = Poly(walk, 1)
-            p.dots = true
+            p.dots, p.mode = true, "walk"
             for i = math.max(1, (tonumber(g.index) or 1) - 1), #w do Add(p, w[i]) end
             skipFirst = true
         end
@@ -578,10 +584,16 @@ function Read()
             if not (i == 1 and skipFirst) and leg.from and leg.to then
                 local alpha = i == 1 and 1 or LATER
                 local ship = LegPath(leg, alpha)
+                local flight
                 if ship and #ship > 0 then
-                    for _, p in ipairs(ship) do s.polys[#s.polys + 1] = p end
-                elseif not FlightPath(leg, alpha) then
+                    for _, p in ipairs(ship) do p.mode = leg.mode; s.polys[#s.polys + 1] = p end
+                else
+                    flight = FlightPath(leg, alpha)
+                    if flight then flight.mode = "flight" end
+                end
+                if not (ship and #ship > 0) and not flight then
                     local p = Poly(leg.mode == "walk" and walk or MODE[leg.mode] or walk, alpha)
+                    p.mode = leg.mode
                     local bends = leg.mode == "walk" and WalkBends(leg)
                     if bends then
                         for _, w in ipairs(bends) do Add(p, w) end
@@ -607,8 +619,59 @@ function Read()
             onEnter = GoalEnter, onLeave = GoalLeave } } or {})
     end
     Draw()
+    Changed()
     NextWalk()
 end
+
+---------------------------------------------------------------------------
+-- For other plugins (CloudeMap_FlowUp): the transport data and the shapes this plugin draws, read
+-- only. Shapes are flat canvas lists x1, y1, x2, y2, ... (CloudeMap.Map's canvas units); a leg is a
+-- Shortest Path leg as Journey() or PlanRoute() gives it (mode, from, to, seconds).
+---------------------------------------------------------------------------
+local function Flat(p)
+    local out = {}
+    for k = 5, #p do out[#out + 1] = p[k] end
+    return out
+end
+
+CloudeMap_ShortestPath = {
+    version = 1,
+    -- Transit.lua and Lanes.lua as loaded (shared, not copies: don't change them)
+    TRANSIT = ns.TRANSIT,
+    LANES = ns.LANES,
+    -- a boat or zeppelin leg along the ship's path: a list of flat lists (a gap where the game can't
+    -- place a point splits it), or nil when no route fits
+    ShipPath = function(leg)
+        if type(leg) ~= "table" or not Map() then return end
+        local ok, polys = pcall(LegPath, leg, 1)
+        if not (ok and polys and #polys > 0) then return end
+        local out = {}
+        for _, p in ipairs(polys) do out[#out + 1] = Flat(p) end
+        return out
+    end,
+    -- a flight leg along its flight paths: one flat list, or nil when no chain fits
+    FlightPath = function(leg)
+        if type(leg) ~= "table" or not Map() then return end
+        s.detached = true
+        local ok, p = pcall(FlightPath, leg, 1)
+        s.detached = nil
+        if ok and p then return Flat(p) end
+    end,
+    -- what is drawn for the journey now, as fresh copies: { mode, dots, points = flat list }, in order
+    Drawn = function()
+        local out = {}
+        for _, p in ipairs(s.polys) do
+            out[#out + 1] = { mode = p.mode, dots = p.dots and true or false, points = Flat(p) }
+        end
+        return out
+    end,
+    -- fn() is called whenever Drawn() has changed (each time the journey is read or cleared)
+    OnDrawn = function(fn)
+        if type(fn) ~= "function" then return end
+        s.listeners = s.listeners or {}
+        s.listeners[#s.listeners + 1] = fn
+    end,
+}
 
 ---------------------------------------------------------------------------
 -- Tooltips, worded as Shortest Path words them on the game's map (UI/Map.lua, UI/StopPin.lua)

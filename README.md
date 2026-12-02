@@ -26,6 +26,14 @@ plugin interface).
   between Kalimdor and the Eastern Kingdoms, never through a continent.
 - Each part has its own toggle in CloudeMap's Pins list, under Other addons.
 
+## For addon authors
+
+Other CloudeMap plugins can share this plugin's data and route shapes instead of carrying copies,
+through the read-only global `CloudeMap_ShortestPath` (version 1): `TRANSIT` and `LANES` (the
+transport and sea-lane data), `ShipPath(leg)` and `FlightPath(leg)` (a Shortest Path leg as flat
+canvas lists), `Drawn()` (copies of the journey's drawn lines) and `OnDrawn(fn)` (called when they
+change). List `CloudeMap_ShortestPath` under OptionalDeps and check for the global before use.
+
 ## Credits
 
 From Shortest Path Forever by cjber (GPL-3.0-or-later):

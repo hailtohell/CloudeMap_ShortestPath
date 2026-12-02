@@ -76,6 +76,19 @@ CloudeMap's seamless world map. Owner: Andy (GitHub `hailtohell`). CloudeMap its
   own frame at the pins' level, anchored to CloudeMap's pin layer. They are redrawn on zoom; pans
   move with the layer for free.
 
+## Our interface for other plugins (`CloudeMap_ShortestPath`, version 1)
+
+A read-only global for plugins such as CloudeMap_FlowUp (which lists us under OptionalDeps), so
+they share our data and shapes instead of carrying copies. Additive: it changes nothing we draw.
+- `version` (1) · `TRANSIT`, `LANES`: the loaded tables themselves (shared, documented read-only).
+- `ShipPath(leg)` → list of flat canvas lists (x1, y1, ...; a gap splits it), or nil: `LegPath`
+  without colour. `FlightPath(leg)` → one flat list, or nil: `FlightPath` run with `s.detached`
+  set, so `Poly` doesn't add it to the drawn journey. `leg` is a Journey()/PlanRoute() leg.
+- `Drawn()` → fresh copies of the journey's drawn lines, in order: `{ mode, dots, points }` (each
+  journey poly is tagged `p.mode` in `Read`). `OnDrawn(fn)`: `fn()` after each journey read or clear
+  (`Changed()`), not on zoom (canvas units don't change) or dock hovers.
+Bump `version` only for a change that breaks a user of it; additions keep it.
+
 ## CloudeMap's plugin interface (`CloudeMap.Map`, version 1, in CloudeMap's Bridge.lua)
 
 `View()` → view, layer, scale, level · `ToCanvas(uiMapID, x, y)` → cx, cy, map, x, y ·
@@ -113,7 +126,8 @@ with `issecretvalue`.
 - `tools/check_journey.py` (needs `pip install lupa`): runs the plugin files against a stand-in
   CloudeMap.Map and Shortest Path API: a walk, a Stormwind–Lakeshire flight and a later walk. Steps:
   PlanRoute's line taken, WalkPath asked when the plan doesn't match, the dot cap, the flight chain
-  picked by the leg's time (212 s: via node 12; 81 s: direct), straight when Lakeshire is unknown.
+  picked by the leg's time (212 s: via node 12; 81 s: direct), straight when Lakeshire is unknown,
+  and the `CloudeMap_ShortestPath` interface (shared tables, detached shapes, Drawn copies, OnDrawn).
 - `tools/mock/`: a Lua mock of the game. Needs CloudeMap's folder:
   `PLUGIN_DIR=<this repo> python3 -I tools/mock/run_mock.py <CloudeMap folder> xy tools/mock/mock_plugin.lua`.
   It prints the journey, dock tooltips, ship legs, the pin minimum size and `/cmap status`; any
@@ -128,6 +142,6 @@ with `issecretvalue`.
   later walks' bends, flight paths and walk dots (checked only in `tools/check_journey.py`).
 - **Ask Andy:** should "Other addons" in CloudeMap's Pins list open on click like Pings? (CloudeMap's
   side.)
-- **Released:** 0.1.4 (walks as dots, later walks on PlanRoute/WalkPath lines, flights along their
-  flight paths matched by the leg's time; `Transit.lua` from Shortest Path 1.50.4). Needs CloudeMap
-  after 0.19.9.
+- **Released:** 0.1.5 (the `CloudeMap_ShortestPath` interface for other plugins; walks as dots,
+  later walks on PlanRoute/WalkPath lines, flights along their flight paths; `Transit.lua` from
+  Shortest Path 1.50.4). Needs CloudeMap after 0.19.9.
