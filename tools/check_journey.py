@@ -122,3 +122,21 @@ dr = I.Drawn()
 print('  Drawn:', [(p.mode, p.dots, len(p.points) // 2) for p in dr.values()], '| OnDrawn heard', G.HEARD)
 dr[1].points[1] = -1
 print('  Drawn gives copies:', I.Drawn()[1].points[1] != -1)
+# a second route for another plugin (ShowRoute / HideRoute)
+G.SCALE = 1; G.REDRAW(1)
+def shown():
+    return sum(1 for r in G.LINES.values() if r.shown), sum(1 for r in G.DOTS.values() if r.shown)
+base = shown()
+# the journey's own flight leg as the route's second leg: drawn beside it (shifted by the line width)
+route = L.eval('{ legs = { JOURNEY.legs[2], { mode = "walk", from = JOURNEY.legs[3].from, to = { map = 1, x = 0.3, y = 0.95 }, waypoints = { JOURNEY.legs[3].from, { map = 1, x = 0.3, y = 0.95 } } } } }')
+print('ShowRoute:', I.ShowRoute('FlowUp', route, L.eval('{ colour = { 0.1, 0.45, 1 } }')), '| lines, dots before', base, 'after', shown())
+rp = list(st.routes['FlowUp'].values())
+print('  route polys:', [(p.mode, bool(p.dots), (len(p) - 4) // 2, round(p[4], 2), tuple(round(p[k], 2) for k in (1, 2, 3))) for p in rp])
+# the flight's first segment: the journey's line vs the route's (route shifted beside it)
+jl = [r for r in G.LINES.values() if r.shown]
+j0 = next(r for r in jl if r.col and abs(r.col[2] - 1) < 0.01 and r.col[1] < 0.3)   # (Shortest Path's flight green)
+r0 = next(r for r in jl if r.col and r.col[3] > 0.5 and r.col[2] < 0.9 and r.col[1] < 0.2)
+dx, dy = r0.a[1] - j0.a[1], r0.a[2] - j0.a[2]
+print('  flight start, journey vs route: offset %.1f px (TOUCH 5)' % ((dx * dx + dy * dy) ** 0.5))
+I.HideRoute('FlowUp'); print('HideRoute: lines, dots', shown(), '| back to before', shown() == base)
+print('ShowRoute without legs:', I.ShowRoute('FlowUp', L.eval('{}')))

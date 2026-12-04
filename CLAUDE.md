@@ -22,7 +22,8 @@ CloudeMap's seamless world map. Owner: Andy (GitHub `hailtohell`). CloudeMap its
   Andy's real email). Andy makes the GitHub releases himself.
 - **Replies:** don't recap earlier points.
 - The ship changelog (for GitHub and CurseForge) is raw Markdown in a code box, for that one version
-  only: a `## x.y.z (date)` heading and its bullets, no `# Changelog` title, no older versions.
+  only: first line `CloudeMap_ShortestPath x.y.z` (plain, no heading or date), then its bullets; no
+  `# Changelog` title, no older versions.
 
 ## How it works
 
@@ -87,6 +88,19 @@ they share our data and shapes instead of carrying copies. Additive: it changes 
 - `Drawn()` → fresh copies of the journey's drawn lines, in order: `{ mode, dots, points }` (each
   journey poly is tagged `p.mode` in `Read`). `OnDrawn(fn)`: `fn()` after each journey read or clear
   (`Changed()`), not on zoom (canvas units don't change) or dock hovers.
+- `ShowRoute(owner, route, opts)` / `HideRoute(owner)`: draws another plugin's route (a PlanRoute
+  answer, `route.legs` with waypoints for walks) with our own code, into `s.routes[owner]`: walks as
+  dots in `opts.colour` (default FlowUp blue `ROUTE`), other legs in `MODE` tinted towards `opts.tint`
+  by `opts.tintBy` (`ROUTE_TINT`, 0.35; `tint = false`: untinted), flights/ships via `FlightPath`/
+  `LegPath` (detached), the first `opts.full` (1) legs full, the rest at `opts.later` (`LATER`). At
+  Draw (`PlaceRoute`, ported from CloudeMap_FlowUp 0.3.1's Place): thinned every `STEP`, then set
+  beside the journey by `TOUCH` (5 px, lines) or `DOT_RIM` (dots), to the left of travel in y-up
+  screen space, where the whole leg is a journey leg (`SameLeg`: same mode, ends within `SAME` 1.5;
+  first legs: same end only, `s.jlegs` from `Read`) or a route walk runs along the walk under way
+  (`OnGuide` within `SHARED` 3 px, same direction, on `Cells`: `s.guide` in 16 px cells, cached per
+  guide and scale). Lines and dots share the journey's pools and caps. **The owner keeps it
+  following the player** (calls ShowRoute again as its route changes): Andy's call, so this plugin
+  keeps no OnUpdate of its own. Owners are drawn in sorted order.
 Bump `version` only for a change that breaks a user of it; additions keep it.
 
 ## CloudeMap's plugin interface (`CloudeMap.Map`, version 1, in CloudeMap's Bridge.lua)
@@ -127,7 +141,8 @@ with `issecretvalue`.
   CloudeMap.Map and Shortest Path API: a walk, a Stormwind–Lakeshire flight and a later walk. Steps:
   PlanRoute's line taken, WalkPath asked when the plan doesn't match, the dot cap, the flight chain
   picked by the leg's time (212 s: via node 12; 81 s: direct), straight when Lakeshire is unknown,
-  and the `CloudeMap_ShortestPath` interface (shared tables, detached shapes, Drawn copies, OnDrawn).
+  and the `CloudeMap_ShortestPath` interface (shared tables, detached shapes, Drawn copies, OnDrawn,
+  ShowRoute beside the journey by 5 px, HideRoute restoring the map).
 - `tools/mock/`: a Lua mock of the game. Needs CloudeMap's folder:
   `PLUGIN_DIR=<this repo> python3 -I tools/mock/run_mock.py <CloudeMap folder> xy tools/mock/mock_plugin.lua`.
   It prints the journey, dock tooltips, ship legs, the pin minimum size and `/cmap status`; any
@@ -142,6 +157,6 @@ with `issecretvalue`.
   later walks' bends, flight paths and walk dots (checked only in `tools/check_journey.py`).
 - **Ask Andy:** should "Other addons" in CloudeMap's Pins list open on click like Pings? (CloudeMap's
   side.)
-- **Released:** 0.1.5 (the `CloudeMap_ShortestPath` interface for other plugins; walks as dots,
-  later walks on PlanRoute/WalkPath lines, flights along their flight paths; `Transit.lua` from
-  Shortest Path 1.50.4). Needs CloudeMap after 0.19.9.
+- **Released:** 0.1.6 (`ShowRoute`/`HideRoute` for other plugins' routes beside the journey; the
+  rest of the `CloudeMap_ShortestPath` interface; `Transit.lua` from Shortest Path 1.50.4). Needs
+  CloudeMap after 0.19.9.

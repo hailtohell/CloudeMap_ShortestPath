@@ -36,6 +36,14 @@ local MAX_LINES = 1500
 local DOT = "Interface\\AddOns\\ShortestPathForever\\media\\Dot"
 local DOT_SIZE, DOT_RIM, DOT_GAP = 6, 9, 11     -- screen pixels: dot, its dark rim, centre to centre
 local MAX_DOTS = 1200            -- a longer walk spaces its dots further apart
+-- another plugin's route (ShowRoute): its walks in its own colour, its other legs in Shortest Path's
+-- colour for their kind tinted towards it; set beside the journey wherever both are the same leg
+local ROUTE = { 0.1, 0.45, 1 }                  -- (FlowUp's way: told from the journey's gold)
+local ROUTE_TINT, ROUTE_TINT_BY = { 0.1, 0.35, 1 }, 0.35
+local TOUCH = 5                  -- screen pixels between two lines beside each other: their outlines touch
+local SHARED = 3                 -- screen pixels: this close to the walk under way, running its way, is shared
+local SAME = 1.5                 -- canvas units: a route leg ending this near a journey leg's ends is that leg
+local CELL = 16                  -- screen pixels: the walk under way's grid, for finding the route along it
 
 local function Map() local cm = rawget(_G, "CloudeMap"); return cm and cm.Map end
 local function CM() return rawget(_G, "CloudeMap") end
@@ -122,6 +130,135 @@ function Dots(p, layer, sc, used)
     return used
 end
 
+-- The journey's walk under way in screen pixels (y up), by CELL-pixel cells: built once per
+-- journey and scale, for finding where a route's walk runs along it.
+local function Cells(sc)
+    local g = s.guide
+    if not g then return nil end
+    local c0 = s.cells
+    if c0 and c0.guide == g and c0.sc == sc then return c0.cells end
+    local cells = {}
+    for i = 5, #g - 3, 2 do
+        local ax, ay, bx, by = g[i] * sc, -g[i + 1] * sc, g[i + 2] * sc, -g[i + 3] * sc
+        local len = math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2)
+        local seg = { ax, ay, bx, by, len }
+        local steps = math.min(4000, math.floor(len / CELL) + 1)
+        local seen = {}
+        for k = 0, steps do
+            local t = steps > 0 and k / steps or 0
+            local key = math.floor((ax + (bx - ax) * t) / CELL) .. ":" .. math.floor((ay + (by - ay) * t) / CELL)
+            if not seen[key] then
+                seen[key] = true
+                cells[key] = cells[key] or {}
+                table.insert(cells[key], seg)
+            end
+        end
+    end
+    s.cells = { guide = g, sc = sc, cells = cells }
+    return cells
+end
+
+-- whether a screen point running (dx, dy) lies on the walk under way, running its way too
+local function OnGuide(cells, x, y, dx, dy)
+    local cx, cy = math.floor(x / CELL), math.floor(y / CELL)
+    for i = -1, 1 do
+        for j = -1, 1 do
+            for _, seg in ipairs(cells[(cx + i) .. ":" .. (cy + j)] or {}) do
+                local ax, ay, bx, by, len = seg[1], seg[2], seg[3], seg[4], seg[5]
+                if len > 0 then
+                    local ux, uy = (bx - ax) / len, (by - ay) / len
+                    local t = math.max(0, math.min(len, (x - ax) * ux + (y - ay) * uy))
+                    local px, py = ax + ux * t - x, ay + uy * t - y
+                    if px * px + py * py <= SHARED * SHARED and math.abs(dx * ux + dy * uy) > 0.7 then return true end
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- whether a route's leg is a leg of the journey too: the same kind, to the same place, from the
+-- same place (the first legs: both start where the player was)
+local function SameLeg(p)
+    if not p.fx then return false end
+    local function Near(ax, ay, bx, by) return (ax - bx) ^ 2 + (ay - by) ^ 2 <= SAME * SAME end
+    for _, leg in ipairs(s.jlegs or {}) do
+        if leg.mode == p.mode and Near(p.tx, p.ty, leg.tx, leg.ty)
+            and (Near(p.fx, p.fy, leg.fx, leg.fy) or (leg.first and p.first)) then
+            return true
+        end
+    end
+    return false
+end
+
+-- one line of another plugin's route onto the screen: thinned to a point every STEP pixels, set
+-- beside the journey by both lines' width (two dots' rims, two lines' outlines) where it is the
+-- same, then as dots or lines; returns the lines and dots now in use
+local function PlaceRoute(p, layer, sc, cells, used, dots)
+    local n = #p
+    if n < 8 then return used, dots end
+    local xs, ys = { p[5] * sc }, { -p[6] * sc }
+    for i = 7, n - 1, 2 do
+        local bx, by = p[i] * sc, -p[i + 1] * sc
+        if i + 1 == n or (bx - xs[#xs]) ^ 2 + (by - ys[#ys]) ^ 2 >= STEP * STEP then
+            xs[#xs + 1], ys[#ys + 1] = bx, by
+        end
+    end
+    if #xs > 1 and (s.jlegs or s.guide) then
+        local whole = SameLeg(p)
+        local touch = p.dots and DOT_RIM or TOUCH
+        local ox, oy = {}, {}
+        for k = 1, #xs do
+            local k0, k1 = math.max(1, k - 1), math.min(#xs, k + 1)
+            local dx, dy = xs[k1] - xs[k0], ys[k1] - ys[k0]
+            local d = math.sqrt(dx * dx + dy * dy)
+            if d > 0 and (whole or (cells and p.dots and OnGuide(cells, xs[k], ys[k], dx / d, dy / d))) then
+                ox[k], oy[k] = -dy / d * touch, dx / d * touch
+            end
+        end
+        for k = 1, #xs do
+            if ox[k] then xs[k], ys[k] = xs[k] + ox[k], ys[k] + oy[k] end
+        end
+    end
+    if p.dots then
+        local total = 0
+        for k = 2, #xs do total = total + math.sqrt((xs[k] - xs[k - 1]) ^ 2 + (ys[k] - ys[k - 1]) ^ 2) end
+        local gap = math.max(DOT_GAP, total / math.max(1, MAX_DOTS - dots))
+        local carry = 0
+        for k = 2, #xs do
+            local ax, ay, bx, by = xs[k - 1], ys[k - 1], xs[k], ys[k]
+            local len = math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2)
+            local at = carry
+            while at <= len and dots < MAX_DOTS do
+                local t = len > 0 and at / len or 0
+                dots = dots + 1
+                local d = Dot(dots)
+                local x, y = ax + (bx - ax) * t, ay + (by - ay) * t
+                d.o:ClearAllPoints(); d.o:SetPoint("CENTER", layer, "TOPLEFT", x, y)
+                d.c:ClearAllPoints(); d.c:SetPoint("CENTER", layer, "TOPLEFT", x, y)
+                d.o:SetVertexColor(0, 0, 0, 0.7 * p[4])
+                d.c:SetVertexColor(p[1], p[2], p[3], p[4])
+                d.o:Show(); d.c:Show()
+                at = at + gap
+            end
+            carry = at - len
+        end
+    else
+        for k = 2, #xs do
+            if used >= MAX_LINES then break end
+            used = used + 1
+            local l = Line(used)
+            local ax, ay, bx, by = xs[k - 1], ys[k - 1], xs[k], ys[k]
+            l.o:SetStartPoint("TOPLEFT", layer, ax, ay); l.o:SetEndPoint("TOPLEFT", layer, bx, by)
+            l.c:SetStartPoint("TOPLEFT", layer, ax, ay); l.c:SetEndPoint("TOPLEFT", layer, bx, by)
+            l.o:SetColorTexture(0, 0, 0, 0.7 * p[4])
+            l.c:SetColorTexture(p[1], p[2], p[3], p[4])
+            l.o:Show(); l.c:Show()
+        end
+    end
+    return used, dots
+end
+
 local function Draw()
     local M = Map()
     if not M then return end
@@ -157,6 +294,15 @@ local function Draw()
                 end
             end
           end
+        end
+    end
+    if s.routes and next(s.routes) then
+        local cells = Cells(sc)
+        local owners = {}
+        for owner in pairs(s.routes) do owners[#owners + 1] = owner end
+        table.sort(owners)
+        for _, owner in ipairs(owners) do
+            for _, p in ipairs(s.routes[owner]) do used, dots = PlaceRoute(p, layer, sc, cells, used, dots) end
         end
     end
     for i = used + 1, s.shown do s.lines[i].o:Hide(); s.lines[i].c:Hide() end
@@ -542,7 +688,7 @@ end
 
 local function Clear()
     if #s.polys > 0 or s.goalKey then
-        s.polys, s.goalKey = {}, nil
+        s.polys, s.goalKey, s.guide, s.jlegs = {}, nil, nil, nil
         CM().SetPins(CAT, {})
         Draw()
         Changed()
@@ -558,8 +704,17 @@ function Read()
     if not (api and cm and cm.cats[CAT] and cm.IsEnabled(CAT)) then Clear() return end
     local okJ, j = pcall(api.Journey)
     if not (okJ and type(j) == "table" and type(j.goal) == "table") then Clear() return end
-    s.polys = {}
+    s.polys, s.guide, s.jlegs = {}, nil, {}
     local walk, legs = WalkColour(), type(j.legs) == "table" and j.legs or {}
+    for i, leg in ipairs(legs) do          -- (for setting another plugin's route beside them)
+        if type(leg) == "table" and type(leg.from) == "table" and type(leg.to) == "table" then
+            local fx, fy = Canvas(leg.from)
+            local tx, ty = Canvas(leg.to)
+            if fx and tx then
+                s.jlegs[#s.jlegs + 1] = { mode = leg.mode, fx = fx, fy = fy, tx = tx, ty = ty, first = i == 1 }
+            end
+        end
+    end
     local first = legs[1]               -- (the legs start at the one under way)
     local skipFirst
     if first and first.mode == "walk" then
@@ -569,6 +724,7 @@ function Read()
             local p = Poly(walk, 1)
             p.dots, p.mode = true, "walk"
             for i = math.max(1, (tonumber(g.index) or 1) - 1), #w do Add(p, w[i]) end
+            s.guide = p
             skipFirst = true
         end
     end
@@ -664,6 +820,67 @@ CloudeMap_ShortestPath = {
             out[#out + 1] = { mode = p.mode, dots = p.dots and true or false, points = Flat(p) }
         end
         return out
+    end,
+    -- Draws another plugin's route as the journey is drawn: route is a PlanRoute answer ({ legs = {
+    -- { mode, from, to, seconds, waypoints } } }); opts (all optional): colour = { r, g, b } for its
+    -- walks, tint = { r, g, b } and tintBy (0..1) for its other legs' Shortest Path colours (tint =
+    -- false: untinted), full = how many legs from the start are drawn full (1), later = the others'
+    -- alpha. Placed beside the journey where both are the same leg. A new call replaces the owner's
+    -- route; the plugin keeps it following the player by calling again as its route changes.
+    ShowRoute = function(owner, route, opts)
+        if owner == nil or type(route) ~= "table" or type(route.legs) ~= "table" then return false end
+        opts = type(opts) == "table" and opts or {}
+        local walkC = type(opts.colour) == "table" and opts.colour or ROUTE
+        local tint = opts.tint == nil and ROUTE_TINT or opts.tint
+        local by = tonumber(opts.tintBy) or ROUTE_TINT_BY
+        local full, later = tonumber(opts.full) or 1, tonumber(opts.later) or LATER
+        local polys = {}
+        local function Keep(p, leg, i, colour, alpha)
+            p[1], p[2], p[3], p[4] = colour[1], colour[2], colour[3], alpha
+            p.mode, p.first = leg.mode, i == 1
+            p.fx, p.fy = Canvas(leg.from)
+            p.tx, p.ty = Canvas(leg.to)
+            if #p >= 8 then polys[#polys + 1] = p end
+        end
+        s.detached = true
+        local ok = pcall(function()
+            for i, leg in ipairs(route.legs) do
+                if type(leg) == "table" and type(leg.from) == "table" and type(leg.to) == "table" then
+                    local alpha = i <= full and 1 or later
+                    if leg.mode == "walk" then
+                        local p = { 0, 0, 0, 0 }
+                        p.dots = true
+                        local w = type(leg.waypoints) == "table" and #leg.waypoints > 1 and leg.waypoints
+                        if w then for _, pt in ipairs(w) do Add(p, pt) end else Add(p, leg.from); Add(p, leg.to) end
+                        Keep(p, leg, i, walkC, alpha)
+                    else
+                        local base = MODE[leg.mode] or walkC
+                        local c = tint and { base[1] * (1 - by) + tint[1] * by, base[2] * (1 - by) + tint[2] * by,
+                            base[3] * (1 - by) + tint[3] * by } or base
+                        local ship = LegPath(leg, alpha)
+                        if ship and #ship > 0 then
+                            for _, p in ipairs(ship) do Keep(p, leg, i, c, alpha) end
+                        else
+                            local p = FlightPath(leg, alpha)
+                            if not p then p = { 0, 0, 0, 0 }; Add(p, leg.from); Add(p, leg.to) end
+                            Keep(p, leg, i, c, alpha)
+                        end
+                    end
+                end
+            end
+        end)
+        s.detached = nil
+        if not ok then return false end
+        s.routes = s.routes or {}
+        s.routes[owner] = polys
+        Draw()
+        return true
+    end,
+    HideRoute = function(owner)
+        if s.routes and s.routes[owner] then
+            s.routes[owner] = nil
+            Draw()
+        end
     end,
     -- fn() is called whenever Drawn() has changed (each time the journey is read or cleared)
     OnDrawn = function(fn)
